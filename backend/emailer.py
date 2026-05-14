@@ -1,22 +1,21 @@
 """
 emailer.py
-Send the document summary via Gmail SMTP.
+Send the document summary via Resend API (works on all cloud platforms).
+Get your free API key at: https://resend.com
+Free tier: 3,000 emails/month
 """
 
 import os
-import smtplib
 import textwrap
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+import httpx  # already installed as part of our dependencies
 
 
 def send_email(to_address: str, summary: str, filename: str) -> None:
     """
-    Send the summary to `to_address` via Gmail SMTP (TLS on port 587).
+    Send the summary to `to_address` via Resend API.
 
     Environment variables required:
-        GMAIL_USER     – sender's Gmail address
-        GMAIL_PASSWORD – Gmail App Password (not the account password)
+        RESEND_API_KEY  – your Resend API key (starts with re_)
 
     Args:
         to_address: Recipient email address.
@@ -25,23 +24,16 @@ def send_email(to_address: str, summary: str, filename: str) -> None:
 
     Raises:
         EnvironmentError: If required env vars are missing.
-        smtplib.SMTPException: On SMTP-level errors.
+        Exception: On API-level errors.
     """
-    gmail_user = os.environ.get("GMAIL_USER")
-    gmail_password = os.environ.get("GMAIL_PASSWORD")
+    resend_api_key = os.environ.get("RESEND_API_KEY")
 
-    if not gmail_user or not gmail_password:
+    if not resend_api_key:
         raise EnvironmentError(
-            "GMAIL_USER and GMAIL_PASSWORD environment variables must be set."
+            "RESEND_API_KEY environment variable must be set."
         )
 
-    # ── Build the email ───────────────────────────────────────────────────────
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = "Document Summary"
-    msg["From"] = gmail_user
-    msg["To"] = to_address
-
-    # Plain-text body
+    # ── Build plain text body ─────────────────────────────────────────────────
     plain_body = textwrap.dedent(f"""
         Hi,
 
@@ -53,7 +45,7 @@ def send_email(to_address: str, summary: str, filename: str) -> None:
         Sent by DocSum
     """).strip()
 
-    # HTML body (nicer in most email clients)
+    # ── Build HTML body ───────────────────────────────────────────────────────
     bullet_html = "".join(
         f"<li>{line.lstrip('•- ').strip()}</li>\n"
         for line in summary.splitlines()
@@ -73,12 +65,24 @@ def send_email(to_address: str, summary: str, filename: str) -> None:
     </html>
     """
 
-    msg.attach(MIMEText(plain_body, "plain"))
-    msg.attach(MIMEText(html_body, "html"))
+    # ── Send via Resend API ───────────────────────────────────────────────────
+    response = httpx.post(
+        "https://api.resend.com/emails",
+        headers={
+            "Authorization": f"Bearer {resend_api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "from": "DocSum <onboarding@resend.dev>",  # use resend's default sender
+            "to": [to_address],
+            "subject": "Document Summary",
+            "text": plain_body,
+            "html": html_body,
+        },
+        timeout=15,
+    )
 
-    # ── Send ──────────────────────────────────────────────────────────────────
-    with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as server:
-        server.ehlo()
-        server.starttls()
-        server.login(gmail_user, gmail_password)
-        server.sendmail(gmail_user, to_address, msg.as_string())
+    if response.status_code != 200:
+        raise Exception(
+            f"Resend API error {response.status_code}: {response.text}"
+        )
